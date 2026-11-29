@@ -95,6 +95,9 @@ let prevTab = 'dashboard';
 let deleteTargetId = null;
 let dashChartType = 'expense';
 let settingsCategoryTab = 'expense';
+let calculatorFirstOperand = null;
+let calculatorOperator = null;
+let calculatorWaitingForOperand = false;
 
 const TAB_URL_NAMES = {
     dashboard: 'Home',
@@ -126,6 +129,24 @@ let monthlyTrendChart = null;
 // ==========================================
 window.onload = function () {
     applyPreferencesToUI();
+
+    const updateAppVisibleHeight = () => {
+        const viewportHeight = window.visualViewport?.height;
+        if (viewportHeight) {
+            document.documentElement.style.setProperty('--app-visible-height', `${viewportHeight}px`);
+        }
+    };
+    updateAppVisibleHeight();
+    window.visualViewport?.addEventListener('resize', updateAppVisibleHeight);
+
+    const recentRecords = document.getElementById('add-recent-records');
+    if (recentRecords) recentRecords.addEventListener('scroll', updateRecentAddRecordScrollControls, { passive: true });
+    window.addEventListener('resize', updateRecentAddRecordScrollControls);
+
+    const paymentOptions = document.getElementById('payment-chips-container');
+    if (paymentOptions) paymentOptions.addEventListener('scroll', updatePaymentOptionsScrollControls, { passive: true });
+    window.addEventListener('resize', updatePaymentOptionsScrollControls);
+    window.requestAnimationFrame(updatePaymentOptionsScrollControls);
 
     const today = new Date();
     const yearMonth = today.toISOString().slice(0, 7);
@@ -243,6 +264,8 @@ function getCategoryMeta(categoryName, type = 'expense') {
 function switchTab(tabId, updateHash = true) {
     activeTab = tabId;
     const urlTabName = TAB_URL_NAMES[tabId] || tabId;
+    const mainContainer = document.querySelector('.app-main');
+    if (mainContainer) mainContainer.classList.toggle('add-page-active', tabId === 'add');
 
     // 儲存目前分頁至 LocalStorage，重整時可還原
     localStorage.setItem('catmoney_active_tab', tabId);
@@ -261,19 +284,20 @@ function switchTab(tabId, updateHash = true) {
     if (targetTab) targetTab.classList.remove('hidden');
 
     // Update Bottom Nav state
+    document.querySelectorAll('.nav-item-bottom').forEach(btn => {
+        btn.className = "nav-item-bottom flex flex-col items-center justify-center flex-1 py-1 text-slate-400 hover:text-slate-600 font-medium transition-all group focus:outline-none";
+    });
+    document.querySelectorAll('.nav-item-side').forEach(btn => {
+        btn.className = "nav-item-side w-full flex items-center space-x-3.5 px-4 py-3.5 rounded-2xl text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-all focus:outline-none";
+    });
+
     if (tabId !== 'add') {
-        document.querySelectorAll('.nav-item-bottom').forEach(btn => {
-            btn.className = "nav-item-bottom flex flex-col items-center justify-center flex-1 py-1 text-slate-400 hover:text-slate-600 font-medium transition-all group focus:outline-none";
-        });
         const activeBottomBtn = document.getElementById(`nav-bottom-${tabId}`);
         if (activeBottomBtn) {
             activeBottomBtn.className = "nav-item-bottom flex flex-col items-center justify-center flex-1 py-1 text-emerald-600 font-bold transition-all group focus:outline-none";
         }
 
         // Update Sidebar Nav state
-        document.querySelectorAll('.nav-item-side').forEach(btn => {
-            btn.className = "nav-item-side w-full flex items-center space-x-3.5 px-4 py-3.5 rounded-2xl text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-all focus:outline-none";
-        });
         const activeSideBtn = document.getElementById(`nav-side-${tabId}`);
         if (activeSideBtn) {
             activeSideBtn.className = "nav-item-side w-full flex items-center space-x-3.5 px-4 py-3.5 rounded-2xl text-sm font-bold text-emerald-600 transition-all focus:outline-none";
@@ -281,7 +305,6 @@ function switchTab(tabId, updateHash = true) {
     }
 
     // Reset scroll position to top
-    const mainContainer = document.querySelector('.app-main');
     if (mainContainer) mainContainer.scrollTop = 0;
     window.scrollTo(0, 0);
 
@@ -303,6 +326,7 @@ function switchTab(tabId, updateHash = true) {
 // ==========================================
 function openAddPage(editId = null) {
     if (activeTab !== 'add') prevTab = activeTab;
+    resetCalculatorState();
     const form = document.getElementById('transaction-form');
     if (form) form.reset();
 
@@ -312,7 +336,7 @@ function openAddPage(editId = null) {
     if (editId) {
         const item = transactions.find(t => t.id === editId);
         if (item) {
-            document.getElementById('add-page-title').textContent = '編輯紀錄';
+            document.getElementById('add-page').textContent = '編輯紀錄';
             document.getElementById('edit-id').value = item.id;
             document.getElementById('form-amount').value = item.amount;
             document.getElementById('form-date').value = item.date;
@@ -325,7 +349,7 @@ function openAddPage(editId = null) {
             if (btnSaveAnother) btnSaveAnother.classList.add('hidden');
         }
     } else {
-        document.getElementById('add-page-title').textContent = '新增記帳紀錄';
+        document.getElementById('add-page').textContent = '新增記帳紀錄';
         document.getElementById('edit-id').value = '';
         document.getElementById('form-date').value = new Date().toISOString().slice(0, 10);
         setType(initialType);
@@ -336,6 +360,8 @@ function openAddPage(editId = null) {
         if (btnSaveAnother) btnSaveAnother.classList.remove('hidden');
     }
 
+    renderRecentAddRecords();
+    setCalculatorKeyboardCollapsed(false);
     switchTab('add');
     const mainScroll = document.querySelector('.app-main');
     if (mainScroll) mainScroll.scrollTop = 0;
@@ -355,17 +381,13 @@ function closeModal() {
 }
 
 function setType(type) {
+    resetCalculatorState();
     document.getElementById('transaction-type').value = type;
     const expenseBtn = document.getElementById('btn-type-expense');
     const incomeBtn = document.getElementById('btn-type-income');
 
-    if (type === 'expense') {
-        expenseBtn.className = "py-3 rounded-xl text-sm font-bold transition-all bg-white text-rose-600 shadow-sm flex items-center justify-center space-x-2";
-        incomeBtn.className = "py-3 rounded-xl text-sm font-bold transition-all text-slate-500 hover:text-slate-900 flex items-center justify-center space-x-2";
-    } else {
-        incomeBtn.className = "py-3 rounded-xl text-sm font-bold transition-all bg-white text-emerald-600 shadow-sm flex items-center justify-center space-x-2";
-        expenseBtn.className = "py-3 rounded-xl text-sm font-bold transition-all text-slate-500 hover:text-slate-900 flex items-center justify-center space-x-2";
-    }
+    expenseBtn.className = `add-type-option ${type === 'expense' ? 'is-active expense' : ''}`;
+    incomeBtn.className = `add-type-option ${type === 'income' ? 'is-active income' : ''}`;
 
     // Default select first category of this type
     const cats = CATEGORIES[type] || [];
@@ -385,21 +407,24 @@ function renderCategoryGrid(type) {
 
     container.innerHTML = cats.map(cat => {
         const isSelected = cat.name === currentVal;
-        const activeClass = isSelected
-            ? 'ring-2 ring-emerald-500 shadow-md scale-[1.02] bg-white'
-            : 'hover:bg-white/80 bg-slate-50/70 border border-slate-200/60';
 
         return `
             <button type="button" onclick="selectCategory('${cat.name}')" id="cat-card-${cat.name}"
-                class="cat-item-btn flex flex-col items-center justify-center p-2.5 rounded-2xl transition-all ${activeClass}">
-                <div class="w-10 h-10 rounded-2xl flex items-center justify-center mb-1.5 shadow-xs"
-                    style="background-color: ${cat.color}20; color: ${cat.color}">
+                class="cat-item-btn ${isSelected ? 'is-selected' : ''}">
+                <span class="cat-item-icon" style="--category-color: ${cat.color}">
                     <i data-lucide="${cat.icon}" class="w-5 h-5"></i>
-                </div>
-                <span class="text-[11px] font-bold text-slate-700 tracking-tight text-center truncate w-full">${cat.name}</span>
+                </span>
+                <span class="cat-item-name">${cat.name}</span>
             </button>
         `;
-    }).join('');
+    }).join('') + `
+        <button type="button"
+            onclick="switchTab('settings'); switchSettingsCategoryTab(document.getElementById('transaction-type').value);"
+            class="add-manage-categories">
+            <span class="add-manage-category-icon"><i data-lucide="settings" class="w-5 h-5"></i></span>
+            <span class="cat-item-name">管理</span>
+        </button>
+    `;
 
     const badge = document.getElementById('selected-cat-badge');
     if (badge) badge.textContent = currentVal;
@@ -417,11 +442,11 @@ function selectCategory(name) {
     const container = document.getElementById('add-category-grid');
     if (container) {
         container.querySelectorAll('.cat-item-btn').forEach(btn => {
-            btn.className = "cat-item-btn flex flex-col items-center justify-center p-2.5 rounded-2xl transition-all hover:bg-white/80 bg-slate-50/70 border border-slate-200/60";
+            btn.className = 'cat-item-btn';
         });
         const activeBtn = document.getElementById(`cat-card-${name}`);
         if (activeBtn) {
-            activeBtn.className = "cat-item-btn flex flex-col items-center justify-center p-2.5 rounded-2xl transition-all ring-2 ring-emerald-500 shadow-md scale-[1.02] bg-white";
+            activeBtn.className = 'cat-item-btn is-selected';
         }
     }
 
@@ -439,18 +464,113 @@ function quickAddAmount(val) {
     if (!input) return;
     const current = parseFloat(input.value) || 0;
     input.value = current + val;
-    onAmountInputChanged();
+    resetCalculatorState();
+    onAmountInputChanged(false);
 }
 
 function clearAmount() {
     const input = document.getElementById('form-amount');
     if (input) {
         input.value = '';
+        resetCalculatorState();
         input.focus();
     }
 }
 
-function onAmountInputChanged() {
+function resetCalculatorState() {
+    calculatorFirstOperand = null;
+    calculatorOperator = null;
+    calculatorWaitingForOperand = false;
+}
+
+function calculateAmount(left, right, operator) {
+    if (operator === '+') return left + right;
+    if (operator === '-') return left - right;
+    if (operator === '*') return left * right;
+    if (operator === '/') return right === 0 ? null : left / right;
+    return right;
+}
+
+function calculatorInput(key) {
+    const input = document.getElementById('form-amount');
+    if (!input) return;
+    input.blur();
+
+    if (key === 'clear') {
+        input.value = '';
+        resetCalculatorState();
+        onAmountInputChanged(false);
+        return;
+    }
+
+    if (key === 'backspace') {
+        if (calculatorWaitingForOperand) {
+            input.value = '';
+            calculatorWaitingForOperand = false;
+        } else {
+            input.value = input.value.slice(0, -1);
+        }
+        onAmountInputChanged(false);
+        return;
+    }
+
+    if (['+', '-', '*', '/'].includes(key)) {
+        const current = Number(input.value);
+        if (!input.value || !Number.isFinite(current)) return;
+
+        if (calculatorOperator && !calculatorWaitingForOperand) {
+            const result = calculateAmount(calculatorFirstOperand, current, calculatorOperator);
+            if (result === null || !Number.isFinite(result)) {
+                showToast('計算無效，請檢查輸入的金額喵！', 'error');
+                resetCalculatorState();
+                return false;
+            }
+            input.value = String(result);
+            calculatorFirstOperand = result;
+        } else {
+            calculatorFirstOperand = current;
+        }
+
+        calculatorOperator = key;
+        calculatorWaitingForOperand = true;
+        onAmountInputChanged(false);
+        return;
+    }
+
+    if (key === '=') {
+        if (!calculatorOperator || calculatorFirstOperand === null) return;
+        if (calculatorWaitingForOperand) {
+            input.value = String(calculatorFirstOperand);
+        } else {
+            const result = calculateAmount(calculatorFirstOperand, Number(input.value), calculatorOperator);
+            if (result === null || !Number.isFinite(result)) {
+                showToast('計算無效，請檢查輸入的金額喵！', 'error');
+                resetCalculatorState();
+                return false;
+            }
+            input.value = String(result);
+        }
+        resetCalculatorState();
+        onAmountInputChanged(false);
+        return true;
+    }
+
+    if (!/^(?:\d|00|\.)$/.test(key)) return;
+    if (calculatorWaitingForOperand) {
+        input.value = key === '.' ? '0.' : key === '00' ? '0' : key;
+        calculatorWaitingForOperand = false;
+    } else if (key === '.') {
+        if (!input.value.includes('.')) input.value = input.value ? `${input.value}.` : '0.';
+    } else if (key === '00') {
+        input.value = !input.value || input.value === '0' ? '0' : `${input.value}00`;
+    } else {
+        input.value = input.value === '0' ? key : `${input.value}${key}`;
+    }
+    onAmountInputChanged(false);
+}
+
+function onAmountInputChanged(resetCalculator = true) {
+    if (resetCalculator) resetCalculatorState();
     const input = document.getElementById('form-amount');
     const val = parseFloat(input?.value) || 0;
     const type = document.getElementById('transaction-type')?.value || 'expense';
@@ -472,9 +592,9 @@ function setQuickDate(offsetDays) {
     const btnYesterday = document.getElementById('btn-date-yesterday');
     const btnBefore = document.getElementById('btn-date-before');
 
-    if (btnToday) btnToday.className = offsetDays === 0 ? "px-2.5 py-1 text-xs font-semibold rounded-lg bg-emerald-100 text-emerald-800 transition-all" : "px-2.5 py-1 text-xs font-semibold rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all";
-    if (btnYesterday) btnYesterday.className = offsetDays === -1 ? "px-2.5 py-1 text-xs font-semibold rounded-lg bg-emerald-100 text-emerald-800 transition-all" : "px-2.5 py-1 text-xs font-semibold rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all";
-    if (btnBefore) btnBefore.className = offsetDays === -2 ? "px-2.5 py-1 text-xs font-semibold rounded-lg bg-emerald-100 text-emerald-800 transition-all" : "px-2.5 py-1 text-xs font-semibold rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all";
+    if (btnToday) btnToday.className = `add-quick-date ${offsetDays === 0 ? 'is-active' : ''}`;
+    if (btnYesterday) btnYesterday.className = `add-quick-date ${offsetDays === -1 ? 'is-active' : ''}`;
+    if (btnBefore) btnBefore.className = `add-quick-date ${offsetDays === -2 ? 'is-active' : ''}`;
 }
 
 function selectPaymentChip(method) {
@@ -484,13 +604,117 @@ function selectPaymentChip(method) {
     const container = document.getElementById('payment-chips-container');
     if (container) {
         container.querySelectorAll('.payment-chip').forEach(btn => {
-            if (btn.getAttribute('data-payment') === method) {
-                btn.className = "payment-chip py-2.5 px-3 rounded-xl border border-emerald-500 bg-emerald-50/80 text-emerald-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-xs";
-            } else {
-                btn.className = "payment-chip py-2.5 px-3 rounded-xl border border-slate-200 bg-slate-50 text-slate-700 text-xs font-medium flex items-center justify-center gap-1.5 transition-all";
-            }
+            btn.className = btn.getAttribute('data-payment') === method
+                ? 'payment-chip is-selected'
+                : 'payment-chip';
         });
     }
+}
+
+function renderRecentAddRecords() {
+    const section = document.getElementById('add-recent-records-section');
+    const container = document.getElementById('add-recent-records');
+    if (!section || !container) return;
+
+    const recentEntries = [];
+    const seenCategories = new Set();
+    transactions.forEach(transaction => {
+        const key = `${transaction.type}:${transaction.category}`;
+        if (seenCategories.has(key)) return;
+        seenCategories.add(key);
+        recentEntries.push(transaction);
+    });
+
+    container.replaceChildren();
+    recentEntries.forEach(transaction => {
+        const meta = getCategoryMeta(transaction.category, transaction.type);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'recent-entry-chip';
+        button.title = `${transaction.category} · ${transaction.paymentMethod || '現金'}`;
+        button.setAttribute('aria-label', `套用最近紀錄：${transaction.category}`);
+        button.addEventListener('click', () => {
+            setType(transaction.type);
+            selectCategory(transaction.category);
+            selectPaymentChip(transaction.paymentMethod || '現金');
+        });
+
+        const icon = document.createElement('span');
+        icon.className = 'recent-entry-icon';
+        icon.style.setProperty('--category-color', meta.color);
+        const iconElement = document.createElement('i');
+        iconElement.setAttribute('data-lucide', meta.icon);
+        iconElement.className = 'w-3 h-3';
+        icon.append(iconElement);
+
+        const label = document.createElement('span');
+        label.className = 'recent-entry-name';
+        label.textContent = transaction.category;
+
+        button.append(icon, label);
+        container.append(button);
+    });
+
+    section.hidden = recentEntries.length === 0;
+    container.scrollLeft = 0;
+    window.requestAnimationFrame(updateRecentAddRecordScrollControls);
+    lucide.createIcons();
+}
+
+function updateRecentAddRecordScrollControls() {
+    const container = document.getElementById('add-recent-records');
+    const scrollLeftButton = document.getElementById('recent-records-scroll-left');
+    const scrollRightButton = document.getElementById('recent-records-scroll-right');
+    if (!container || !scrollLeftButton || !scrollRightButton) return;
+
+    const maxScrollLeft = container.scrollWidth - container.clientWidth;
+    scrollLeftButton.hidden = maxScrollLeft <= 1 || container.scrollLeft <= 1;
+    scrollRightButton.hidden = maxScrollLeft <= 1 || maxScrollLeft - container.scrollLeft <= 1;
+}
+
+function scrollRecentAddRecords(direction) {
+    const container = document.getElementById('add-recent-records');
+    if (!container) return;
+    container.scrollBy({
+        left: direction * Math.max(container.clientWidth * 0.75, 100),
+        behavior: 'smooth'
+    });
+}
+
+function updatePaymentOptionsScrollControls() {
+    const container = document.getElementById('payment-chips-container');
+    const scrollLeftButton = document.getElementById('payment-options-scroll-left');
+    const scrollRightButton = document.getElementById('payment-options-scroll-right');
+    if (!container || !scrollLeftButton || !scrollRightButton) return;
+
+    const maxScrollLeft = container.scrollWidth - container.clientWidth;
+    scrollLeftButton.hidden = maxScrollLeft <= 1 || container.scrollLeft <= 1;
+    scrollRightButton.hidden = maxScrollLeft <= 1 || maxScrollLeft - container.scrollLeft <= 1;
+}
+
+function scrollPaymentOptions(direction) {
+    const container = document.getElementById('payment-chips-container');
+    if (!container) return;
+    container.scrollBy({
+        left: direction * Math.max(container.clientWidth * 0.75, 100),
+        behavior: 'smooth'
+    });
+}
+
+function setCalculatorKeyboardCollapsed(collapsed) {
+    const dock = document.querySelector('.add-keyboard-dock');
+    const toggle = document.querySelector('.add-keyboard-toggle');
+    if (!dock || !toggle) return;
+
+    dock.classList.toggle('keyboard-collapsed', collapsed);
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    toggle.setAttribute('aria-label', collapsed ? '展開數字鍵盤' : '收起數字鍵盤');
+}
+
+function toggleCalculatorKeyboard() {
+    const dock = document.querySelector('.add-keyboard-dock');
+    if (!dock) return;
+    setCalculatorKeyboardCollapsed(!dock.classList.contains('keyboard-collapsed'));
 }
 
 function appendNoteTag(tag) {
@@ -531,6 +755,7 @@ function updateCatSpeech(type = 'default', customMsg = null) {
 
 function handleFormSubmit(e, keepOpen = false) {
     if (e) e.preventDefault();
+    if (calculatorOperator && calculatorInput('=') === false) return;
     const editId = document.getElementById('edit-id').value;
     const type = document.getElementById('transaction-type').value;
     const amount = parseFloat(document.getElementById('form-amount').value);
@@ -571,6 +796,8 @@ function handleFormSubmit(e, keepOpen = false) {
         document.getElementById('form-amount').value = '';
         document.getElementById('form-note').value = '';
         document.getElementById('edit-id').value = '';
+        resetCalculatorState();
+        renderRecentAddRecords();
         document.getElementById('form-amount').focus();
         updateCatSpeech('custom', '已儲存！請繼續記錄下一筆喵～🐾');
         // Update other views in background
@@ -1431,6 +1658,9 @@ window.closeModal = closeModal;
 window.closeAddPage = closeAddPage;
 window.handleFormSubmit = handleFormSubmit;
 window.selectCategory = selectCategory;
+window.calculatorInput = calculatorInput;
+window.setCalculatorKeyboardCollapsed = setCalculatorKeyboardCollapsed;
+window.toggleCalculatorKeyboard = toggleCalculatorKeyboard;
 window.quickAddAmount = quickAddAmount;
 window.clearAmount = clearAmount;
 window.onAmountInputChanged = onAmountInputChanged;
