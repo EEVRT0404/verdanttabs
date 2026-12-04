@@ -128,6 +128,7 @@ let monthlyTrendChart = null;
 // 初始化
 // ==========================================
 window.onload = function () {
+    document.addEventListener('keydown', handleCalculatorKeyboardInput);
     applyPreferencesToUI();
 
     const updateAppVisibleHeight = () => {
@@ -483,6 +484,27 @@ function resetCalculatorState() {
     calculatorWaitingForOperand = false;
 }
 
+function handleCalculatorKeyboardInput(event) {
+    if (activeTab !== 'add' || event.ctrlKey || event.metaKey || event.altKey) return;
+
+    const input = document.getElementById('form-amount');
+    const target = event.target;
+    const isCalculatorTarget = target === input
+        || (target instanceof Element
+            && target.closest('.add-calculator-keys button')
+            && !target.closest('.add-calculator-save'));
+    if (!isCalculatorTarget) return;
+
+    let key = event.key;
+    if (key === 'Backspace') key = 'backspace';
+    else if (key === 'Delete') key = 'clear';
+    else if (key === ',' && event.code === 'NumpadDecimal') key = '.';
+    else if (!/^(?:\d|00|\.)$/.test(key) && !['+', '-', '*', '/', '='].includes(key)) return;
+
+    event.preventDefault();
+    calculatorInput(key);
+}
+
 function calculateAmount(left, right, operator) {
     if (operator === '+') return left + right;
     if (operator === '-') return left - right;
@@ -494,7 +516,7 @@ function calculateAmount(left, right, operator) {
 function calculatorInput(key) {
     const input = document.getElementById('form-amount');
     if (!input) return;
-    input.blur();
+    input.focus();
 
     if (key === 'clear') {
         input.value = '';
