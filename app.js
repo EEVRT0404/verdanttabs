@@ -104,7 +104,8 @@ const TAB_URL_NAMES = {
     transactions: 'Details',
     add: 'New',
     analytics: 'Chart',
-    settings: 'Settings'
+    settings: 'Settings',
+    'add-on': 'add-on'
 };
 
 const URL_TAB_NAMES = {
